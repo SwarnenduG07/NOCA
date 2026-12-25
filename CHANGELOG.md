@@ -35,6 +35,7 @@ Record notable NOCA changes here. Release entries should correspond to published
 - Retained mandatory signed-package verification, all service target platforms, cache locking, and the AWS/S3 path.
 - Removed obsolete service-package endpoint documentation and the signature verifier's dependency on a specific CI build provider.
 - Removed GitLab CI jobs and their CI-only Sonar configuration and historical plans; GitHub Actions provides CI and CLI release packaging.
+- Browser controller `state` now reports the page's `document.title` instead of the cached hostname, and adds `title_status` (`ready`, `loading` or `unavailable`). When the title cannot be read, `title` is `null` rather than a hostname (#115).
 
 ### Migration status
 
