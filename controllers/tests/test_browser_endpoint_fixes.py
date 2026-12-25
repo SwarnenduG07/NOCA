@@ -484,6 +484,50 @@ asyncio.run(exercise())
             capture_output=True, text=True, timeout=60)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
+    def test_current_state_reports_document_title_not_cached_hostname(self):
+        script = r'''
+import asyncio
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
+from services.browser_controller import BrowserUseUtil
+
+def make_service(evaluate):
+    client = SimpleNamespace(send=SimpleNamespace(Runtime=SimpleNamespace(evaluate=evaluate)))
+    focus = SimpleNamespace(target_id='T1', cdp_client=client, session_id='s1')
+    tab = SimpleNamespace(target_id='T1', model_dump=lambda: {'target_id': 'T1', 'title': 'python.org'})
+    other = SimpleNamespace(target_id='T2', model_dump=lambda: {'target_id': 'T2', 'title': 'other'})
+    state = SimpleNamespace(url='https://www.python.org/', title='python.org', screenshot=None,
+        tabs=[tab, other], pixels_above=0, pixels_below=0, page_info=None, dom_state=None)
+    browser = SimpleNamespace(agent_focus=focus, get_browser_state_summary=AsyncMock(return_value=state))
+    service = SimpleNamespace(lock=asyncio.Lock(), _ensure_browser=AsyncMock(return_value=browser))
+    service._read_document_title = lambda b: BrowserUseUtil._read_document_title(service, b)
+    return service
+
+async def state_for(evaluate):
+    service = make_service(evaluate)
+    result = await BrowserUseUtil.get_current_state(service)
+    assert result.error is None, result.error
+    return result.output
+
+async def exercise():
+    page = lambda title, ready: AsyncMock(return_value={'result': {'value': {'title': title, 'readyState': ready}}})
+    out = await state_for(page('Welcome to Python.org', 'complete'))
+    assert out['title'] == 'Welcome to Python.org' and out['title_status'] == 'ready', out
+    assert out['tabs'][0]['title'] == 'Welcome to Python.org' and out['tabs'][1]['title'] == 'other', out['tabs']
+    out = await state_for(page('', 'loading'))
+    assert out['title'] is None and out['title_status'] == 'loading', out
+    for failing in (AsyncMock(side_effect=RuntimeError('detached')),
+                    AsyncMock(return_value={'exceptionDetails': {'text': 'boom'}})):
+        out = await state_for(failing)
+        assert out['title'] is None and out['title_status'] == 'unavailable', out
+        assert out['tabs'][0]['title'] == 'python.org', out['tabs']
+asyncio.run(exercise())
+'''
+        result = subprocess.run([sys.executable, '-c', script],
+            cwd=Path(__file__).resolve().parents[1] / 'browser_controller',
+            capture_output=True, text=True, timeout=60)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
 
 if __name__ == "__main__":
     unittest.main()

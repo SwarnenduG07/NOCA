@@ -1012,6 +1012,44 @@ class BrowserUseUtil(BaseModel):
                 logger.error(f"Error taking screenshot: {e}")
                 return BrowserOpsResult(error=str(e))
 
+    async def _read_document_title(self, browser):
+        """Return (title, status) from the focused page's ``document.title``.
+
+        browser-use reports the title cached from CDP target info, which can be
+        the URL's hostname instead of the document title. Read the title from
+        the page itself. ``title_status`` is ``ready``, ``loading`` or
+        ``unavailable``; the title is None unless a real value was read.
+        """
+        try:
+            focus = getattr(browser, "agent_focus", None)
+            if focus is None and hasattr(browser, "get_or_create_cdp_session"):
+                focus = await browser.get_or_create_cdp_session(focus=False)
+            if not focus or not hasattr(focus, "cdp_client"):
+                return None, "unavailable"
+            result = await asyncio.wait_for(
+                focus.cdp_client.send.Runtime.evaluate(
+                    params={
+                        "expression": "({title: document.title, "
+                        "readyState: document.readyState})",
+                        "returnByValue": True,
+                    },
+                    session_id=getattr(focus, "session_id", None),
+                ),
+                timeout=2.0,
+            )
+            value = result.get("result", {}).get("value")
+            if result.get("exceptionDetails") or not isinstance(value, dict):
+                return None, "unavailable"
+            title = value.get("title")
+            if not isinstance(title, str):
+                return None, "unavailable"
+            if value.get("readyState") == "complete":
+                return title, "ready"
+            return (title or None), "loading"
+        except Exception as e:
+            logger.warning(f"Could not read document.title: {e}")
+            return None, "unavailable"
+
     async def get_current_state(self) -> BrowserOpsResult:
         async with self.lock:
             try:
@@ -1036,10 +1074,19 @@ class BrowserUseUtil(BaseModel):
                 if hasattr(state, "page_info") and state.page_info:
                     viewport_height = state.page_info.viewport_height
 
+                title, title_status = await self._read_document_title(browser)
+                tabs = [tab.model_dump() for tab in state.tabs]
+                if title_status != "unavailable":
+                    # Cached tab titles can be the hostname; fix the focused tab's.
+                    for tab, tab_info in zip(state.tabs, tabs):
+                        if current_target_id and tab.target_id == current_target_id:
+                            tab_info["title"] = title
+
                 state_info = {
                     "url": state.url,
-                    "title": state.title,
-                    "tabs": [tab.model_dump() for tab in state.tabs],
+                    "title": title,
+                    "title_status": title_status,
+                    "tabs": tabs,
                     "current_target_id": current_target_id,
                     "help": "[0], [1], [2], etc., represent clickable indices corresponding to the elements listed. Clicking on these indices will navigate to or interact with the respective content behind them.",
                     "interactive_elements": (
